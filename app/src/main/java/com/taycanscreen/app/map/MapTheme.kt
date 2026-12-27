@@ -3,6 +3,8 @@ package com.taycanscreen.app.map
 import com.taycanscreen.app.log.AppLog
 import com.taycanscreen.app.ui.DriveColors
 import org.maplibre.android.maps.Style
+import org.maplibre.android.style.expressions.Expression
+import org.maplibre.android.style.layers.PropertyValue
 import org.maplibre.android.style.layers.BackgroundLayer
 import org.maplibre.android.style.layers.FillExtrusionLayer
 import org.maplibre.android.style.layers.FillLayer
@@ -92,18 +94,39 @@ object MapTheme {
                             id.has("secondary", "tertiary") -> p.roadMid
                             else -> p.roadMinor
                         }
-                        // Satellite (owner, 2026-12-27: Porsche's map draws roads over the photo): keep
-                        // the roads, as light lines with highways in amber; hide everything else.
-                        val road = !id.has("water", "river", "stream", "canal", "boundary", "admin", "rail", "transit", "casing", "outline", "path", "track", "ferry", "pier", "aeroway")
-                        val satCol = when {
-                            id.has("motorway", "trunk") -> 0xE6F2C14E.toInt()
-                            id.has("primary", "secondary", "major") -> 0xC8FFFFFF.toInt()
-                            else -> 0x70FFFFFF
+                        // Satellite (owner, 2026-12-27: Porsche's map draws roads over the photo as thin
+                        // light lines with a dark edge). Roads stay, drawn thin; the casing layers become
+                        // the dark edge; paths, water, boundaries and rail are hidden. Positron's own widths
+                        // (up to 20-30 units wide, as wide bands) come back when satellite is off.
+                        val casing = id.has("casing", "outline")
+                        val road = !id.has("water", "river", "stream", "canal", "boundary", "admin", "rail", "transit", "path", "track", "ferry", "pier", "aeroway")
+                        val k = when {
+                            id.has("motorway", "trunk") -> 1.8f
+                            id.has("major", "primary", "secondary", "tertiary") -> 1.4f
+                            else -> 1f
                         }
-                        layer.setProperties(
-                            PropertyFactory.lineColor(if (satellite && road) satCol else col),
-                            PropertyFactory.visibility(if (!satellite || road) Property.VISIBLE else Property.NONE),
-                        )
+                        val satCol = when {
+                            casing -> 0x8C000000.toInt()
+                            id.has("motorway", "trunk") -> 0xF0F2D27A.toInt()
+                            k > 1f -> 0xF0EDEDED.toInt()
+                            else -> 0xC8E2E2E2.toInt()
+                        }
+                        val orig = lineOrig.getOrPut(layer.id) { LineOrig(layer.lineWidth, layer.lineOpacity) }
+                        if (satellite && road) {
+                            layer.setProperties(
+                                PropertyFactory.lineColor(satCol),
+                                PropertyFactory.lineOpacity(1f),
+                                PropertyFactory.lineWidth(thinWidth(k, if (casing) 1f else 0f)),
+                                PropertyFactory.visibility(Property.VISIBLE),
+                            )
+                        } else {
+                            layer.setProperties(
+                                PropertyFactory.lineColor(col),
+                                restore(orig.width, 1f, { PropertyFactory.lineWidth(it) }, { PropertyFactory.lineWidth(it) }),
+                                restore(orig.opacity, 1f, { PropertyFactory.lineOpacity(it) }, { PropertyFactory.lineOpacity(it) }),
+                                PropertyFactory.visibility(if (satellite) Property.NONE else Property.VISIBLE),
+                            )
+                        }
                     }
                     is SymbolLayer -> {
                         val major = id.has("motorway", "trunk", "primary", "city", "town", "state", "country", "place")
@@ -128,6 +151,27 @@ object MapTheme {
         )
         AppLog.info("map", "Map style: ${if (satellite) "satellite" else if (c.isNight) "night" else "day"} ($n layers recoloured)")
     }
+
+    /** A road layer's own width and opacity from the style, to put back when satellite is turned off. */
+    private class LineOrig(val width: PropertyValue<Float>, val opacity: PropertyValue<Float>)
+    private val lineOrig = HashMap<String, LineOrig>()
+
+    private fun restore(
+        v: PropertyValue<Float>, default: Float,
+        expr: (Expression) -> PropertyValue<*>, value: (Float) -> PropertyValue<*>,
+    ): PropertyValue<*> = v.expression?.let(expr) ?: value(v.value ?: default)
+
+    /**
+     * Thin road line over the photo, in map units (about 2.8 screen px each): minor streets about 3 px
+     * at street level, main roads ×1.4, highways ×1.8. [edge] widens it for the dark casing behind.
+     */
+    private fun thinWidth(k: Float, edge: Float): Expression = Expression.interpolate(
+        Expression.exponential(1.5f), Expression.zoom(),
+        Expression.stop(10, 0.3f * k + 0.6f * edge),
+        Expression.stop(14, 0.6f * k + 0.8f * edge),
+        Expression.stop(17, 1.2f * k + 1.0f * edge),
+        Expression.stop(20, 2.6f * k + 1.4f * edge),
+    )
 
     /** Id of the first label layer: our raster and route layers go below it, so names stay on top. */
     fun firstSymbolLayerId(style: Style): String? = style.layers.firstOrNull { it is SymbolLayer }?.id
