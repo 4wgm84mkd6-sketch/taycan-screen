@@ -92,17 +92,25 @@ object MapTheme {
                             id.has("secondary", "tertiary") -> p.roadMid
                             else -> p.roadMinor
                         }
+                        // Satellite (owner, 2026-12-27: Porsche's map draws roads over the photo): keep
+                        // the roads, as light lines with highways in amber; hide everything else.
+                        val road = !id.has("water", "river", "stream", "canal", "boundary", "admin", "rail", "transit", "casing", "outline", "path", "track", "ferry", "pier", "aeroway")
+                        val satCol = when {
+                            id.has("motorway", "trunk") -> 0xE6F2C14E.toInt()
+                            id.has("primary", "secondary", "major") -> 0xC8FFFFFF.toInt()
+                            else -> 0x70FFFFFF
+                        }
                         layer.setProperties(
-                            PropertyFactory.lineColor(col),
-                            PropertyFactory.visibility(if (satellite) Property.NONE else Property.VISIBLE),
+                            PropertyFactory.lineColor(if (satellite && road) satCol else col),
+                            PropertyFactory.visibility(if (!satellite || road) Property.VISIBLE else Property.NONE),
                         )
                     }
                     is SymbolLayer -> {
                         val major = id.has("motorway", "trunk", "primary", "city", "town", "state", "country", "place")
                         layer.setProperties(
                             PropertyFactory.textColor(if (satellite) 0xFFFFFFFF.toInt() else if (major) p.labelMajor else p.label),
-                            PropertyFactory.textHaloColor(if (satellite) 0xCC000000.toInt() else p.halo),
-                            PropertyFactory.textHaloWidth(if (satellite) 1.6f else 1.2f),
+                            PropertyFactory.textHaloColor(if (satellite) 0xB3000000.toInt() else p.halo),
+                            PropertyFactory.textHaloWidth(if (satellite) 1.2f else 1.2f),
                         )
                     }
                     else -> Unit
@@ -114,6 +122,9 @@ object MapTheme {
         style.getLayer(SAT_LAYER)?.setProperties(
             PropertyFactory.visibility(if (satellite) Property.VISIBLE else Property.NONE),
             PropertyFactory.rasterBrightnessMax(if (c.isNight) 0.6f else 1f),
+            // A little more colour and contrast, closer to Porsche's imagery.
+            PropertyFactory.rasterSaturation(0.15f),
+            PropertyFactory.rasterContrast(0.1f),
         )
         AppLog.info("map", "Map style: ${if (satellite) "satellite" else if (c.isNight) "night" else "day"} ($n layers recoloured)")
     }
@@ -124,7 +135,9 @@ object MapTheme {
     private fun ensureSatellite(style: Style) {
         if (style.getSource(SAT_SOURCE) == null) {
             val tiles = TileSet("2.2.0", ESRI_URL).apply { setMaxZoom(19f) }
-            style.addSource(RasterSource(SAT_SOURCE, tiles, 256))
+            // 128, not 256: the map is drawn at about 2.8 screen px per map unit (density × size), so
+            // 256-unit tiles were stretched almost 3× and looked soft. 128 loads one zoom level finer.
+            style.addSource(RasterSource(SAT_SOURCE, tiles, 128))
         }
         if (style.getLayer(SAT_LAYER) == null) {
             val layer: Layer = RasterLayer(SAT_LAYER, SAT_SOURCE).withProperties(PropertyFactory.visibility(Property.NONE))
